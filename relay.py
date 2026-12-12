@@ -1,33 +1,46 @@
-import os, re, time, math, threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os,re,time,math,threading
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 rooms={}; lock=threading.Lock()
 class Handler(BaseHTTPRequestHandler):
- def log_message(self,*args): pass # never log invite codes
+ def log_message(self,*args): pass
  def reply(self,status,body=''):
   b=body.encode(); self.send_response(status); self.send_header('Content-Type','text/plain'); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b)
- def do_GET(self): self.reply(200,'NR relay online') if self.path=='/' else self.reply(404)
+ def do_GET(self): self.reply(200,'NR relay v2 online') if self.path=='/' else self.reply(404)
  def do_POST(self):
-  m=re.fullmatch(r'/v1/([a-f0-9]{16})/([a-f0-9]{32})',self.path)
+  m=re.fullmatch(r'/v2/([a-f0-9]{16})/([a-f0-9]{32})',self.path)
   if not m:return self.reply(404)
   try:
    n=int(self.headers.get('Content-Length','-1'))
    if not 0<=n<=256:return self.reply(400)
-   raw=self.rfile.read(n).decode('ascii'); vals=[float(x) for x in raw.split(',')] if raw else []
-   if raw and (len(vals)!=7 or any(not math.isfinite(x) or abs(x)>1000000 for x in vals) or not .8<=sum(x*x for x in vals[3:])<=1.2):return self.reply(400)
+   raw=self.rfile.read(n).decode('ascii'); fields=raw.split(',') if raw else []
+   if raw:
+    if len(fields)!=10 or not re.fullmatch(r'-?\d{1,8}',fields[0]) or fields[1] not in ('car','walk') or fields[9] not in ('','mark','start'):return self.reply(400)
+    vals=list(map(float,fields[2:9]))
+    if any(not math.isfinite(x) or abs(x)>1000000 for x in vals) or not .8<=sum(x*x for x in vals[3:])<=1.2:return self.reply(400)
   except (ValueError,UnicodeError):return self.reply(400)
   room,token=m.groups(); now=time.monotonic()
   with lock:
    for key in list(rooms):
-    peers=rooms[key]
+    peers=rooms[key]['peers']
     for p in list(peers):
-     if now-peers[p][0]>15:del peers[p]
+     if now-peers[p][0]>30:del peers[p]
     if not peers:del rooms[key]
    if room not in rooms and len(rooms)>=100:return self.reply(503)
-   peers=rooms.setdefault(room,{})
+   r=rooms.setdefault(room,dict(peers={},host=token,finish=None,start=None,winners=[])); peers=r['peers']
    if token not in peers and len(peers)>=8:return self.reply(409)
    if token in peers and now-peers[token][0]<.08:return self.reply(429)
-   peers[token]=(now,raw)
-   result='\n'.join(p+','+v[1] for p,v in peers.items() if p!=token and v[1])
+   peers[token]=(now,','.join(fields[:9]) if raw else '')
+   if r['host'] not in peers:r['host']=token
+   if raw and fields[1]=='car':
+    if token==r['host'] and fields[9]=='mark':r.update(finish=(fields[0],vals[:3]),start=None,winners=[])
+    if token==r['host'] and fields[9]=='start' and r['finish'] and fields[0]==r['finish'][0] and math.dist(vals[:3],r['finish'][1])>25:r.update(start=now+5,winners=[])
+    if r['start'] is not None and now>=r['start'] and fields[0]==r['finish'][0] and math.dist(vals[:3],r['finish'][1])<12 and token not in r['winners']:r['winners'].append(token)
+   msg='No race: host marks finish first'
+   if r['finish']:msg='Finish marked: return to start (>25m)'
+   if r['start'] is not None:
+    msg='Race starts in '+str(math.ceil(r['start']-now)) if now<r['start'] else 'GO! Finishers: '+str(len(r['winners']))
+    if token in r['winners']:msg='Finished! Place '+str(r['winners'].index(token)+1)
+   result='RACE|'+msg+'\n'+'\n'.join(p+','+v[1] for p,v in peers.items() if p!=token and v[1])
   self.reply(200,result)
  def setup(self):
   super().setup(); self.connection.settimeout(5)
