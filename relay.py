@@ -56,9 +56,19 @@ class Handler(BaseHTTPRequestHandler):
      r.update(challenger=token,invite=cmd[7:],accepted=False,start=None,winners=[],finish=None)
     if token==r['invite'] and cmd=='accept':r['accepted']=True
     if token==r['invite'] and cmd=='decline':r.update(invite=None,accepted=False,start=None,winners=[])
+   rejection=None
+   if raw and fields[9]=='start':
+    if token!=r['challenger']:rejection='Only the challenger can start'
+    elif not r['invite'] or not r['accepted']:rejection='Wait for opponent acceptance'
+    elif fields[1]!='car':rejection='Custom race: enter your car first; native PA launch unavailable'
+    elif not r['finish']:rejection='Custom race: mark a finish first'
+    elif fields[0]!=r['finish'][0]:rejection='Custom race: return to the finish scene'
+    elif math.dist(vals[:3],r['finish'][1])<=25:rejection='Custom race: move more than 25m from finish'
+    elif not peers[r['invite']][1].startswith(fields[0]+',car,'):rejection='Custom race: opponent must be driving in same scene'
+    elif r['start'] is not None:rejection='Race already started; send a new invitation'
    if raw and fields[1]=='car':
     if token==r['challenger'] and fields[9]=='mark':r.update(finish=(fields[0],vals[:3]),start=None,winners=[])
-    if token==r['challenger'] and fields[9]=='start' and r['invite'] and r['accepted'] and r['finish'] and fields[0]==r['finish'][0] and math.dist(vals[:3],r['finish'][1])>25:r.update(start=now+5,winners=[])
+    if fields[9]=='start' and rejection is None:r.update(start=now+5,winners=[])
     if token in (r['challenger'],r['invite']) and r['start'] is not None and now>=r['start'] and fields[0]==r['finish'][0] and math.dist(vals[:3],r['finish'][1])<12 and token not in r['winners']:r['winners'].append(token)
    msg='No race: host marks finish first'
    if r['finish']:msg='Finish marked: return to start (>25m)'
@@ -67,6 +77,7 @@ class Handler(BaseHTTPRequestHandler):
    if r['start'] is not None:
     msg='Race starts in '+str(math.ceil(r['start']-now)) if now<r['start'] else 'GO! Finishers: '+str(len(r['winners']))
     if token in r['winners']:msg='Finished! Place '+str(r['winners'].index(token)+1)
+   if rejection:msg=rejection
    result='RACE|'+msg+'\n'+'\n'.join(p+','+v[1] for p,v in peers.items() if p!=token and v[1])
    if self.path.startswith(('/v4/','/v5/')):
     result+='\nDUEL|'+r['challenger']+'|'+(r['invite'] or '')+'|'+str(int(r['accepted']))+'\nROSTER|'+','.join(peers)
