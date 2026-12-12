@@ -1,0 +1,5 @@
+NR Online 0.3 — experimental HTTPS relay
+1. Deploy relay.py and Dockerfile to an HTTPS web service (e.g. Render Docker web service from your own Git repository). Use / as health check. Hosting may cost money or sleep. No relay is deployed by this package. Do not expose the raw HTTP server directly; use hosting TLS termination and request limits.
+2. Close game, extract ZIP, run Install.cmd, enter game path. Friends do the same. Replaces NRMultiplayer.dll. Keep a backup if desired.
+3. Enter free roam, F8, enter the deployed HTTPS URL on both PCs. Host presses F6, shares generated 16-character code privately; friend types code and presses F7. F9 leaves, F8 closes menu. Both must be in the same world area. Remote players are cubes, not cars.
+Rooms are created implicitly on first request, expire after 15 seconds of inactivity, and support eight clients. No account authentication, public browser, authoritative physics, scene synchronization or anti-cheat. Invite code is a bearer secret; hosting provider may log request paths. Prototype only; do not advertise publicly. Mouse unlock may still conflict with game input. C# build and game testing required.
