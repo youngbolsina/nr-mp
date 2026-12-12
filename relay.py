@@ -5,15 +5,18 @@ class Handler(BaseHTTPRequestHandler):
  def log_message(self,*args): pass
  def reply(self,status,body=''):
   b=body.encode(); self.send_response(status); self.send_header('Content-Type','text/plain'); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b)
- def do_GET(self): self.reply(200,'NR relay v4 online') if self.path=='/' else self.reply(404)
+ def do_GET(self): self.reply(200,'NR relay v5 online') if self.path=='/' else self.reply(404)
  def do_POST(self):
-  m=re.fullmatch(r'/v[234]/([a-f0-9]{16})/([a-f0-9]{32})',self.path)
+  m=re.fullmatch(r'/v[2345]/([a-f0-9]{16})/([a-f0-9]{32})',self.path)
   if not m:return self.reply(404)
   try:
    n=int(self.headers.get('Content-Length','-1'))
    if not 0<=n<=8192:return self.reply(400)
-   raw=self.rfile.read(n).decode('ascii'); raw,_,traffic=raw.partition('\n'); fields=raw.split(',') if raw else []
+   raw=self.rfile.read(n).decode('ascii'); raw,_,traffic=raw.partition('\n'); traffic,_,parking=traffic.partition('\n'); fields=raw.split(',') if raw else []
    rows=[]
+   if parking:
+    pv=list(map(float,parking.split(',')))
+    if len(pv)!=7 or any(not math.isfinite(x) or abs(x)>1000000 for x in pv) or not .8<=sum(x*x for x in pv[3:])<=1.2:return self.reply(400)
    if traffic:
     for row in traffic.split(';'):
      a=row.split(',')
@@ -35,23 +38,28 @@ class Handler(BaseHTTPRequestHandler):
      if now-peers[p][0]>30:del peers[p]
     if not peers:del rooms[key]
    if room not in rooms and len(rooms)>=100:return self.reply(503)
-   r=rooms.setdefault(room,dict(peers={},host=token,finish=None,start=None,winners=[],invite=None,accepted=False)); peers=r['peers']
+   r=rooms.setdefault(room,dict(peers={},host=token,finish=None,start=None,winners=[],invite=None,accepted=False,challenger=token,parked={})); peers=r['peers']
    if token not in peers and len(peers)>=8:return self.reply(409)
    if token in peers and now-peers[token][0]<.08:return self.reply(429)
    peers[token]=(now,','.join(fields[:9]) if raw else '')
    if r['host'] not in peers:r['host']=token
+   if r['challenger'] not in peers:r.update(challenger=r['host'],invite=None,accepted=False,start=None,winners=[],finish=None)
+   for p in list(r['parked']):
+    if p not in peers:del r['parked'][p]
+   if parking and raw and fields[1]=='walk':r['parked'][token]=(fields[0],parking)
+   else:r['parked'].pop(token,None)
    if token==r['host']:r['traffic']=(now,fields[0] if raw else '', ';'.join(rows))
    if r['invite'] not in peers: r.update(invite=None,accepted=False,start=None,winners=[])
    if raw:
     cmd=fields[9]
-    if token==r['host'] and cmd.startswith('invite:') and cmd[7:] in peers and cmd[7:]!=token:
-     r.update(invite=cmd[7:],accepted=False,start=None,winners=[])
+    if (self.path.startswith('/v5/') or token==r['host']) and cmd.startswith('invite:') and cmd[7:] in peers and cmd[7:]!=token:
+     r.update(challenger=token,invite=cmd[7:],accepted=False,start=None,winners=[],finish=None)
     if token==r['invite'] and cmd=='accept':r['accepted']=True
     if token==r['invite'] and cmd=='decline':r.update(invite=None,accepted=False,start=None,winners=[])
    if raw and fields[1]=='car':
-    if token==r['host'] and fields[9]=='mark':r.update(finish=(fields[0],vals[:3]),start=None,winners=[])
-    if token==r['host'] and fields[9]=='start' and r['invite'] and r['accepted'] and r['finish'] and fields[0]==r['finish'][0] and math.dist(vals[:3],r['finish'][1])>25:r.update(start=now+5,winners=[])
-    if token in (r['host'],r['invite']) and r['start'] is not None and now>=r['start'] and fields[0]==r['finish'][0] and math.dist(vals[:3],r['finish'][1])<12 and token not in r['winners']:r['winners'].append(token)
+    if token==r['challenger'] and fields[9]=='mark':r.update(finish=(fields[0],vals[:3]),start=None,winners=[])
+    if token==r['challenger'] and fields[9]=='start' and r['invite'] and r['accepted'] and r['finish'] and fields[0]==r['finish'][0] and math.dist(vals[:3],r['finish'][1])>25:r.update(start=now+5,winners=[])
+    if token in (r['challenger'],r['invite']) and r['start'] is not None and now>=r['start'] and fields[0]==r['finish'][0] and math.dist(vals[:3],r['finish'][1])<12 and token not in r['winners']:r['winners'].append(token)
    msg='No race: host marks finish first'
    if r['finish']:msg='Finish marked: return to start (>25m)'
    if r['invite'] and not r['accepted']:msg='Race invitation pending'
@@ -60,11 +68,15 @@ class Handler(BaseHTTPRequestHandler):
     msg='Race starts in '+str(math.ceil(r['start']-now)) if now<r['start'] else 'GO! Finishers: '+str(len(r['winners']))
     if token in r['winners']:msg='Finished! Place '+str(r['winners'].index(token)+1)
    result='RACE|'+msg+'\n'+'\n'.join(p+','+v[1] for p,v in peers.items() if p!=token and v[1])
-   if self.path.startswith('/v4/'):
-    result+='\nDUEL|'+r['host']+'|'+(r['invite'] or '')+'|'+str(int(r['accepted']))+'\nROSTER|'+','.join(peers)
-   if self.path.startswith(('/v3/','/v4/')):
+   if self.path.startswith(('/v4/','/v5/')):
+    result+='\nDUEL|'+r['challenger']+'|'+(r['invite'] or '')+'|'+str(int(r['accepted']))+'\nROSTER|'+','.join(peers)
+   if self.path.startswith(('/v3/','/v4/','/v5/')):
     stamp,scene,rows=r.get('traffic',(0,'',''))
     result+='\nTRAFFIC|'+scene+'|'+(rows if now-stamp<2 else '')
+   if self.path.startswith('/v5/'):
+    result+='\nHOST|'+r['host']
+    for p,(sc,pose) in r['parked'].items():
+     if p!=token:result+='\nPARK|'+p+'|'+sc+'|'+pose.replace(',','|')
   self.reply(200,result)
  def setup(self):
   super().setup(); self.connection.settimeout(5)
