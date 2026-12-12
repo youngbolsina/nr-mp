@@ -62,13 +62,12 @@ class Handler(BaseHTTPRequestHandler):
     pair=(r['challenger'],r['invite'])
     ready=r.setdefault('ready',{})
     if raw and token in pair:
-     if fields[1]!='car':ready.pop(token,None)
-     elif fields[9]=='nativeready':ready[token]=now
+     if fields[9]=='nativeready':ready[token]=now
     if r.get('go') is None:
      if now-r.get('requested',now)>120:r['native']=None
      elif all(p in peers and now-ready.get(p,-1e9)<2 and now-peers[p][0]<2 for p in pair):
       states=[peers[p][1].split(',') for p in pair]
-      if all(len(v)==9 and v[1]=='car' for v in states) and states[0][0]==states[1][0]:r['go']=now
+      if all(len(v)==9 for v in states) and states[0][0]==states[1][0]:r['go']=now
    if raw and fields[9]=='nativefinish' and r.get('native') and token in (r['challenger'],r['invite']) and token not in r['winners']:r['winners'].append(token)
    rejection=None
    if raw and fields[9]=='start':
