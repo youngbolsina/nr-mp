@@ -31,7 +31,7 @@ class Handler(BaseHTTPRequestHandler):
      rows.append(row)
     if len(rows)>32:return self.reply(400)
    if raw:
-    if len(fields)!=10 or not re.fullmatch(r'-?\d{1,8}',fields[0]) or fields[1] not in ('car','walk') or not re.fullmatch(r'(?:|mark|start|native|nativefinish|nativegate|nativeready|nativewait|accept|decline|invite:[a-f0-9]{32})',fields[9]):return self.reply(400)
+    if len(fields)!=10 or not re.fullmatch(r'-?\d{1,8}',fields[0]) or fields[1] not in ('car','walk') or not re.fullmatch(r'(?:|mark|start|native|nativefinish|nativeabort|nativegate|nativeready|nativewait|accept|decline|invite:[a-f0-9]{32})',fields[9]):return self.reply(400)
     vals=list(map(float,fields[2:9]))
     if any(not math.isfinite(x) or abs(x)>1000000 for x in vals) or not .8<=sum(x*x for x in vals[3:])<=1.2:return self.reply(400)
   except (ValueError,UnicodeError):return self.reply(400)
@@ -70,7 +70,7 @@ class Handler(BaseHTTPRequestHandler):
    if r['invite'] not in peers: r.update(invite=None,accepted=False,start=None,winners=[],native=None)
    if raw:
     cmd=fields[9]
-    if (self.path.startswith(('/v5/','/v6/','/v7/')) or token==r['host']) and cmd.startswith('invite:') and cmd[7:] in peers and cmd[7:]!=token:
+    if (self.path.startswith(('/v5/','/v6/','/v7/')) or token==r['host']) and (not r.get('native') or r.get('gate_abort') or len(r.get('winners',[]))>=2) and cmd.startswith('invite:') and cmd[7:] in peers and cmd[7:]!=token:
      r.update(challenger=token,invite=cmd[7:],accepted=False,start=None,winners=[],finish=None,native=None,timedout=False)
     if token==r['invite'] and cmd=='accept' and not r['accepted']:
      r['accepted']=True
@@ -93,8 +93,9 @@ class Handler(BaseHTTPRequestHandler):
    if r.get('native') and r.get('go') is not None:
     pair=(r['challenger'],r['invite']); gate=r.setdefault('gate',{})
     if raw and token in pair and fields[9]=='nativegate' and fields[1]=='car':gate[token]=now
+    if raw and token in pair and fields[9]=='nativeabort':r['gate_abort']=True
     if r.get('release') is None and not r.get('gate_abort'):
-     if now-r['go']>240:r['gate_abort']=True
+     if now-r['go']>180:r['gate_abort']=True
      elif all(p in peers and now-gate.get(p,-1e9)<2 for p in pair):
       states=[peers[p][1].split(',') for p in pair]
       if all(len(v)==9 and v[1]=='car' for v in states) and states[0][0]==states[1][0]:r['release']=now+5
@@ -125,7 +126,7 @@ class Handler(BaseHTTPRequestHandler):
     if token in r['winners']:msg='Native finish report: place '+str(r['winners'].index(token)+1)
    if r.get('native') and r.get('go') is None:msg='Native preparation: '+str(sum(now-r.get('ready',{}).get(p,-1e9)<2 for p in (r['challenger'],r['invite'])))+'/2 ready'
    if r.get('native') and r.get('go') is not None:
-    if r.get('gate_abort'):msg='Countdown synchronization timed out; restart both games'
+    if r.get('gate_abort'):msg='Native race cancelled; recovering'
     elif r.get('release') is None:msg='At countdown: '+str(sum(now-r.get('gate',{}).get(p,-1e9)<2 for p in (r['challenger'],r['invite'])))+'/2 ready'
     elif now<r['release']:msg='Shared countdown in '+str(math.ceil(r['release']-now))
     elif r['winners']:msg='Online finish reports: '+str(len(r['winners']))+'/2; '+('You placed '+str(r['winners'].index(token)+1) if token in r['winners'] else 'Keep racing')
