@@ -5,7 +5,7 @@ class Handler(BaseHTTPRequestHandler):
  def log_message(self,*args): pass
  def reply(self,status,body=''):
   b=body.encode(); self.send_response(status); self.send_header('Content-Type','text/plain'); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b)
- def do_GET(self): self.reply(200,'NR relay v11 paired starts online') if self.path=='/' else self.reply(404)
+ def do_GET(self): self.reply(200,'NR relay v12 round sync online') if self.path=='/' else self.reply(404)
  def do_POST(self):
   m=re.fullmatch(r'/v[234567]/([a-f0-9]{16})/([a-f0-9]{32})',self.path)
   if not m:return self.reply(404)
@@ -17,7 +17,7 @@ class Handler(BaseHTTPRequestHandler):
    if look and (len(look)>262144 or not re.fullmatch(r'[A-Za-z0-9+/]+={0,2}',look)):return self.reply(400)
    if control:
     cv=list(map(float,control.split(',')))
-    if len(cv)!=7 or not all(math.isfinite(x) for x in cv) or not -1<=cv[0]<=1 or any(not 0<=x<=1 for x in cv[1:4]) or any(abs(x)>150 for x in cv[4:]):return self.reply(400)
+    if len(cv) not in (7,11) or not all(math.isfinite(x) for x in cv) or not -1<=cv[0]<=1 or any(not 0<=x<=1 for x in cv[1:4]) or any(abs(x)>150 for x in cv[4:7]) or (len(cv)==11 and (any(abs(x)>100000 for x in cv[7:10]) or not 1<=cv[10]<=99 or not cv[10].is_integer())):return self.reply(400)
    rows=[]
    if parking:
     pv=list(map(float,parking.split(',')))
@@ -31,7 +31,7 @@ class Handler(BaseHTTPRequestHandler):
      rows.append(row)
     if len(rows)>32:return self.reply(400)
    if raw:
-    if len(fields)!=10 or not re.fullmatch(r'-?\d{1,8}',fields[0]) or fields[1] not in ('car','walk') or not re.fullmatch(r'(?:|mark|start|native|nativefinish|nativeabort|nativegate|nativeready|ready14:[a-f0-9]{32}|green14:[a-f0-9]{32}|nativewait|accept|decline|invite:[a-f0-9]{32})',fields[9]):return self.reply(400)
+    if len(fields)!=10 or not re.fullmatch(r'-?\d{1,8}',fields[0]) or fields[1] not in ('car','walk') or not re.fullmatch(r'(?:|mark|start|native|nativefinish|nativeabort|nativegate|nativeready|ready1[45]:[a-f0-9]{32}|(?:gate15|green15):[a-f0-9]{32}\.[1-9][0-9]?|green14:[a-f0-9]{32}|nativewait|accept|decline|invite:[a-f0-9]{32})',fields[9]):return self.reply(400)
     vals=list(map(float,fields[2:9]))
     if any(not math.isfinite(x) or abs(x)>1000000 for x in vals) or not .8<=sum(x*x for x in vals[3:])<=1.2:return self.reply(400)
   except (ValueError,UnicodeError):return self.reply(400)
@@ -73,22 +73,26 @@ class Handler(BaseHTTPRequestHandler):
    if raw:
     cmd=fields[9]
     if (self.path.startswith(('/v5/','/v6/','/v7/')) or token==r['host']) and (not r.get('native') or r.get('gate_abort') or len(r.get('winners',[]))>=2) and cmd.startswith('invite:') and cmd[7:] in peers and cmd[7:]!=token:
-     r.update(paired=set(),lights={},green=None,challenger=token,invite=cmd[7:],accepted=False,start=None,winners=[],finish=None,native=None,timedout=False)
+     r.update(modern=set(),leg=1,paired=set(),lights={},green=None,challenger=token,invite=cmd[7:],accepted=False,start=None,winners=[],finish=None,native=None,timedout=False)
     if token==r['invite'] and cmd=='accept' and not r['accepted']:
      r['accepted']=True
      if self.path.startswith('/v7/'):
-      r.update(native=uuid.uuid4().hex,winners=[],ready={},paired=set(),lights={},green=None,go=None,requested=now,timedout=False,gate={},release=None,gate_abort=False)
+      r.update(native=uuid.uuid4().hex,winners=[],ready={},modern=set(),leg=1,paired=set(),lights={},green=None,go=None,requested=now,timedout=False,gate={},release=None,gate_abort=False)
     if token==r['invite'] and cmd=='decline' and not r['accepted']:r.update(invite=None,accepted=False,start=None,winners=[],native=None)
    if raw and fields[9]=='native' and token==r['challenger'] and r['accepted'] and r['invite'] in peers and not r.get('native'):
     r['native']=uuid.uuid4().hex; r['winners']=[]; r['ready']={}; r['go']=None; r['requested']=now; r['gate']={}; r['release']=None; r['gate_abort']=False
    if self.path.startswith('/v7/') and r.get('native'):
     pair=(r['challenger'],r['invite'])
     ready=r.setdefault('ready',{})
-    if raw and token in pair:
-     if fields[9]=='ready14:'+r['native']:
+    if raw and token in pair and r.get('go') is None:
+     modern=r.setdefault('modern',set())
+     if fields[9] in ('ready14:'+r['native'],'ready15:'+r['native']):
+      if fields[9].startswith('ready15:'):modern.add(token)
+      else:modern.discard(token)
       ready[token]=now
       r.setdefault('paired',set()).add(token)
      elif fields[9]=='nativeready':
+      modern.discard(token)
       ready[token]=now
       r.setdefault('paired',set()).discard(token)
      elif fields[9]=='nativewait':ready.pop(token,None)
@@ -96,10 +100,19 @@ class Handler(BaseHTTPRequestHandler):
      if now-r.get('requested',now)>30:r.update(native=None,accepted=False,invite=None,timedout=True)
      elif all(p in peers and now-ready.get(p,-1e9)<2 and now-peers[p][0]<2 for p in pair):
       states=[peers[p][1].split(',') for p in pair]
-      if all(len(v)==9 for v in states) and states[0][0]==states[1][0] and len(r.get('paired',())) in (0,2):r['go']=now
+      if all(len(v)==9 for v in states) and states[0][0]==states[1][0] and len(r.get('paired',())) in (0,2) and len(r.get('modern',())) in (0,2):r['go']=now
    if r.get('native') and r.get('go') is not None:
     pair=(r['challenger'],r['invite']); gate=r.setdefault('gate',{})
-    if raw and token in pair and fields[9]=='nativegate' and fields[1]=='car':gate[token]=now
+    modern_pair=len(r.get('modern',()))==2
+    if raw and token in pair and fields[1]=='car':
+     if modern_pair:
+      leg=r['leg']
+      # The first driver at the next grid invalidates both previous timers.
+      if fields[9]==f"gate15:{r['native']}.{leg+1}" and r.get('green') is not None and now>=r['green'] and not r.get('gate_abort'):
+       r.update(leg=leg+1,release=None,green=None,go=now,lights={},winners=[])
+       gate.clear()
+      if fields[9]==f"gate15:{r['native']}.{r['leg']}":gate[token]=now
+     elif fields[9]=='nativegate':gate[token]=now
     if raw and token in pair and fields[9]=='nativeabort':r['gate_abort']=True
     if r.get('release') is None and not r.get('gate_abort'):
      if now-r['go']>180:r['gate_abort']=True
@@ -110,7 +123,8 @@ class Handler(BaseHTTPRequestHandler):
     if r.get('paired') and start_at is not None and not r.get('gate_abort'):
      lights=r['lights']
      if raw and token in pair and now>=start_at:
-      if fields[9]=='green14:'+r['native'] and fields[1]=='car':
+      light_cmd=f"green15:{r['native']}.{r['leg']}" if modern_pair else 'green14:'+r['native']
+      if fields[9]==light_cmd and fields[1]=='car':
        lights[token]=now
       elif fields[1]!='car':lights.pop(token,None)
      if r['green'] is None:
@@ -167,12 +181,14 @@ class Handler(BaseHTTPRequestHandler):
    if self.path.startswith('/v6/') and r.get('native') and r['accepted'] and token in (r['challenger'],r['invite']):
     result+='\nNATIVE|'+r['native']+'|'+(r['invite'] if token==r['challenger'] else r['challenger'])
    if self.path.startswith('/v7/') and not r.get('gate_abort') and r.get('native') and r['accepted'] and token in (r['challenger'],r['invite']):
-    result+='\nCAP14|'+r['native']+'\nNATIVE|'+r['native']+'|'+(r['invite'] if token==r['challenger'] else r['challenger'])+'|'+('go' if r.get('go') is not None else 'prepare')
+    result+='\nCAP15|'+r['native']+'\nCAP14|'+r['native']+'\nNATIVE|'+r['native']+'|'+(r['invite'] if token==r['challenger'] else r['challenger'])+'|'+('go' if r.get('go') is not None else 'prepare')
    if r.get('native') and r.get('go') is not None and token in (r['challenger'],r['invite']):
     state='abort' if r.get('gate_abort') else 'release' if r.get('release') is not None else 'wait'
-    result+='\nSYNC|'+r['native']+'|'+state+'|'+str(max(0,r['release']-now) if state=='release' else 0)
+    key=r['native']
+    if state!='abort' and len(r.get('modern',()))==2:key+='.'+str(r['leg'])
+    result+='\nSYNC|'+key+'|'+state+'|'+str(max(0,r['release']-now) if state=='release' else 0)
     if r.get('paired') and r.get('green') is not None and not r.get('gate_abort'):
-     result+='\nSYNC|'+r['native']+'|green|'+str(max(0,r['green']-now))
+     result+='\nSYNC|'+key+'|green|'+str(max(0,r['green']-now))
    for p,(stamp,sc,ctl) in controls.items():
     if p!=token and raw and sc==fields[0]:result+='\nCTRL|'+p+'|'+sc+'|'+ctl
    for p,name in names.items():
