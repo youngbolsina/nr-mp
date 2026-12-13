@@ -5,14 +5,19 @@ class Handler(BaseHTTPRequestHandler):
  def log_message(self,*args): pass
  def reply(self,status,body=''):
   b=body.encode(); self.send_response(status); self.send_header('Content-Type','text/plain'); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b)
- def do_GET(self): self.reply(200,'NR relay v8 readiness repair online') if self.path=='/' else self.reply(404)
+ def do_GET(self): self.reply(200,'NR relay v10 remote controls online') if self.path=='/' else self.reply(404)
  def do_POST(self):
   m=re.fullmatch(r'/v[234567]/([a-f0-9]{16})/([a-f0-9]{32})',self.path)
   if not m:return self.reply(404)
   try:
    n=int(self.headers.get('Content-Length','-1'))
-   if not 0<=n<=8192:return self.reply(400)
-   raw=self.rfile.read(n).decode('ascii'); raw,_,traffic=raw.partition('\n'); traffic,_,parking=traffic.partition('\n'); fields=raw.split(',') if raw else []
+   if not 0<=n<=270336:return self.reply(400)
+   raw=self.rfile.read(n).decode('ascii'); raw,_,traffic=raw.partition('\n'); traffic,_,parking=traffic.partition('\n'); parking,_,look=parking.partition('\n'); look,_,control=look.partition('\n'); control,_,name=control.partition('\n'); name=name.strip(); fields=raw.split(',') if raw else []
+   if name and not re.fullmatch(r"[A-Za-z0-9_ -]{1,24}",name):return self.reply(400)
+   if look and (len(look)>262144 or not re.fullmatch(r'[A-Za-z0-9+/]+={0,2}',look)):return self.reply(400)
+   if control:
+    cv=list(map(float,control.split(',')))
+    if len(cv)!=7 or not all(math.isfinite(x) for x in cv) or not -1<=cv[0]<=1 or any(not 0<=x<=1 for x in cv[1:4]) or any(abs(x)>150 for x in cv[4:]):return self.reply(400)
    rows=[]
    if parking:
     pv=list(map(float,parking.split(',')))
@@ -26,7 +31,7 @@ class Handler(BaseHTTPRequestHandler):
      rows.append(row)
     if len(rows)>32:return self.reply(400)
    if raw:
-    if len(fields)!=10 or not re.fullmatch(r'-?\d{1,8}',fields[0]) or fields[1] not in ('car','walk') or not re.fullmatch(r'(?:|mark|start|native|nativefinish|nativeready|nativewait|accept|decline|invite:[a-f0-9]{32})',fields[9]):return self.reply(400)
+    if len(fields)!=10 or not re.fullmatch(r'-?\d{1,8}',fields[0]) or fields[1] not in ('car','walk') or not re.fullmatch(r'(?:|mark|start|native|nativefinish|nativegate|nativeready|nativewait|accept|decline|invite:[a-f0-9]{32})',fields[9]):return self.reply(400)
     vals=list(map(float,fields[2:9]))
     if any(not math.isfinite(x) or abs(x)>1000000 for x in vals) or not .8<=sum(x*x for x in vals[3:])<=1.2:return self.reply(400)
   except (ValueError,UnicodeError):return self.reply(400)
@@ -42,6 +47,19 @@ class Handler(BaseHTTPRequestHandler):
    if token not in peers and len(peers)>=8:return self.reply(409)
    if token in peers and now-peers[token][0]<.08:return self.reply(429)
    peers[token]=(now,','.join(fields[:9]) if raw else '')
+   names=r.setdefault("names",{})
+   for p in list(names):
+    if p not in peers:del names[p]
+   if name:names[token]=name
+   controls=r.setdefault('controls',{})
+   for p in list(controls):
+    if p not in peers or now-controls[p][0]>.5:del controls[p]
+   if control and raw and fields[1]=='car':controls[token]=(now,fields[0],control)
+   else:controls.pop(token,None)
+   looks=r.setdefault('looks',{})
+   for p in list(looks):
+    if p not in peers:del looks[p]
+   if look:looks[token]=look
    if r['host'] not in peers:r['host']=token
    if r['challenger'] not in peers:r.update(challenger=r['host'],invite=None,accepted=False,start=None,winners=[],finish=None,native=None,timedout=False)
    for p in list(r['parked']):
@@ -57,10 +75,10 @@ class Handler(BaseHTTPRequestHandler):
     if token==r['invite'] and cmd=='accept' and not r['accepted']:
      r['accepted']=True
      if self.path.startswith('/v7/'):
-      r.update(native=uuid.uuid4().hex,winners=[],ready={},go=None,requested=now,timedout=False)
+      r.update(native=uuid.uuid4().hex,winners=[],ready={},go=None,requested=now,timedout=False,gate={},release=None,gate_abort=False)
     if token==r['invite'] and cmd=='decline':r.update(invite=None,accepted=False,start=None,winners=[],native=None)
    if raw and fields[9]=='native' and token==r['challenger'] and r['accepted'] and r['invite'] in peers and not r.get('native'):
-    r['native']=uuid.uuid4().hex; r['winners']=[]; r['ready']={}; r['go']=None; r['requested']=now
+    r['native']=uuid.uuid4().hex; r['winners']=[]; r['ready']={}; r['go']=None; r['requested']=now; r['gate']={}; r['release']=None; r['gate_abort']=False
    if self.path.startswith('/v7/') and r.get('native'):
     pair=(r['challenger'],r['invite'])
     ready=r.setdefault('ready',{})
@@ -72,7 +90,15 @@ class Handler(BaseHTTPRequestHandler):
      elif all(p in peers and now-ready.get(p,-1e9)<2 and now-peers[p][0]<2 for p in pair):
       states=[peers[p][1].split(',') for p in pair]
       if all(len(v)==9 for v in states) and states[0][0]==states[1][0]:r['go']=now
-   if raw and fields[9]=='nativefinish' and r.get('native') and token in (r['challenger'],r['invite']) and token not in r['winners']:r['winners'].append(token)
+   if r.get('native') and r.get('go') is not None:
+    pair=(r['challenger'],r['invite']); gate=r.setdefault('gate',{})
+    if raw and token in pair and fields[9]=='nativegate' and fields[1]=='car':gate[token]=now
+    if r.get('release') is None and not r.get('gate_abort'):
+     if now-r['go']>240:r['gate_abort']=True
+     elif all(p in peers and now-gate.get(p,-1e9)<2 for p in pair):
+      states=[peers[p][1].split(',') for p in pair]
+      if all(len(v)==9 and v[1]=='car' for v in states) and states[0][0]==states[1][0]:r['release']=now+5
+    if raw and fields[9]=='nativefinish' and r.get('release') is not None and now>=r['release'] and token in pair and token not in r['winners']:r['winners'].append(token)
    rejection=None
    if raw and fields[9]=='start':
     if token!=r['challenger']:rejection='Only the challenger can start'
@@ -98,6 +124,11 @@ class Handler(BaseHTTPRequestHandler):
     msg='Native race requested; finishers: '+str(len(r['winners']))
     if token in r['winners']:msg='Native finish report: place '+str(r['winners'].index(token)+1)
    if r.get('native') and r.get('go') is None:msg='Native preparation: '+str(sum(now-r.get('ready',{}).get(p,-1e9)<2 for p in (r['challenger'],r['invite'])))+'/2 ready'
+   if r.get('native') and r.get('go') is not None:
+    if r.get('gate_abort'):msg='Countdown synchronization timed out; restart both games'
+    elif r.get('release') is None:msg='At countdown: '+str(sum(now-r.get('gate',{}).get(p,-1e9)<2 for p in (r['challenger'],r['invite'])))+'/2 ready'
+    elif now<r['release']:msg='Shared countdown in '+str(math.ceil(r['release']-now))
+    elif r['winners']:msg='Online finish reports: '+str(len(r['winners']))+'/2; '+('You placed '+str(r['winners'].index(token)+1) if token in r['winners'] else 'Keep racing')
    if r.get('timedout'):msg='Native preparation timed out; send a new invitation'
    if rejection:msg=rejection
    result='RACE|'+msg+'\n'+'\n'.join(p+','+v[1] for p,v in peers.items() if p!=token and v[1])
@@ -114,6 +145,15 @@ class Handler(BaseHTTPRequestHandler):
     result+='\nNATIVE|'+r['native']+'|'+(r['invite'] if token==r['challenger'] else r['challenger'])
    if self.path.startswith('/v7/') and r.get('native') and r['accepted'] and token in (r['challenger'],r['invite']):
     result+='\nNATIVE|'+r['native']+'|'+(r['invite'] if token==r['challenger'] else r['challenger'])+'|'+('go' if r.get('go') is not None else 'prepare')
+   if r.get('native') and r.get('go') is not None and token in (r['challenger'],r['invite']):
+    state='abort' if r.get('gate_abort') else 'release' if r.get('release') is not None else 'wait'
+    result+='\nSYNC|'+r['native']+'|'+state+'|'+str(max(0,r['release']-now) if state=='release' else 0)
+   for p,(stamp,sc,ctl) in controls.items():
+    if p!=token and raw and sc==fields[0]:result+='\nCTRL|'+p+'|'+sc+'|'+ctl
+   for p,name in names.items():
+    if p!=token:result+='\nNAME|'+p+'|'+name
+   for p,look in looks.items():
+    if p!=token:result+='\nLOOK|'+p+'|'+look
   self.reply(200,result)
  def setup(self):
   super().setup(); self.connection.settimeout(5)
