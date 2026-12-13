@@ -67,7 +67,9 @@ class Handler(BaseHTTPRequestHandler):
    if parking and raw and fields[1]=='walk':r['parked'][token]=(fields[0],parking)
    else:r['parked'].pop(token,None)
    if token==r['host']:r['traffic']=(now,fields[0] if raw else '', ';'.join(rows))
-   if r['invite'] not in peers: r.update(invite=None,accepted=False,start=None,winners=[],native=None)
+   if r.get('native') and r.get('go') is not None and (r['invite'] not in peers or r['challenger'] not in peers):
+    r['gate_abort']=True
+   elif r['invite'] not in peers or r['challenger'] not in peers: r.update(invite=None,accepted=False,start=None,winners=[],native=None)
    if raw:
     cmd=fields[9]
     if (self.path.startswith(('/v5/','/v6/','/v7/')) or token==r['host']) and (not r.get('native') or r.get('gate_abort') or len(r.get('winners',[]))>=2) and cmd.startswith('invite:') and cmd[7:] in peers and cmd[7:]!=token:
@@ -76,7 +78,7 @@ class Handler(BaseHTTPRequestHandler):
      r['accepted']=True
      if self.path.startswith('/v7/'):
       r.update(native=uuid.uuid4().hex,winners=[],ready={},go=None,requested=now,timedout=False,gate={},release=None,gate_abort=False)
-    if token==r['invite'] and cmd=='decline':r.update(invite=None,accepted=False,start=None,winners=[],native=None)
+    if token==r['invite'] and cmd=='decline' and not r['accepted']:r.update(invite=None,accepted=False,start=None,winners=[],native=None)
    if raw and fields[9]=='native' and token==r['challenger'] and r['accepted'] and r['invite'] in peers and not r.get('native'):
     r['native']=uuid.uuid4().hex; r['winners']=[]; r['ready']={}; r['go']=None; r['requested']=now; r['gate']={}; r['release']=None; r['gate_abort']=False
    if self.path.startswith('/v7/') and r.get('native'):
@@ -99,7 +101,7 @@ class Handler(BaseHTTPRequestHandler):
      elif all(p in peers and now-gate.get(p,-1e9)<2 for p in pair):
       states=[peers[p][1].split(',') for p in pair]
       if all(len(v)==9 and v[1]=='car' for v in states) and states[0][0]==states[1][0]:r['release']=now+5
-    if raw and fields[9]=='nativefinish' and r.get('release') is not None and now>=r['release'] and token in pair and token not in r['winners']:r['winners'].append(token)
+    if not r.get('gate_abort') and raw and fields[9]=='nativefinish' and r.get('release') is not None and now>=r['release'] and token in pair and token not in r['winners']:r['winners'].append(token)
    rejection=None
    if raw and fields[9]=='start':
     if token!=r['challenger']:rejection='Only the challenger can start'
@@ -134,7 +136,8 @@ class Handler(BaseHTTPRequestHandler):
    if rejection:msg=rejection
    result='RACE|'+msg+'\n'+'\n'.join(p+','+v[1] for p,v in peers.items() if p!=token and v[1])
    if self.path.startswith(('/v4/','/v5/','/v6/','/v7/')):
-    result+='\nDUEL|'+r['challenger']+'|'+(r['invite'] or '')+'|'+str(int(r['accepted']))+'\nROSTER|'+','.join(peers)
+    cancelled=r.get('native') and r.get('gate_abort')
+    result+='\nDUEL|'+r['challenger']+'|'+('' if cancelled else r['invite'] or '')+'|'+str(int(r['accepted'] and not cancelled))+'\nROSTER|'+','.join(peers)
    if self.path.startswith(('/v3/','/v4/','/v5/','/v6/','/v7/')):
     stamp,scene,rows=r.get('traffic',(0,'',''))
     result+='\nTRAFFIC|'+scene+'|'+(rows if now-stamp<2 else '')
@@ -144,7 +147,7 @@ class Handler(BaseHTTPRequestHandler):
      if p!=token:result+='\nPARK|'+p+'|'+sc+'|'+pose.replace(',','|')
    if self.path.startswith('/v6/') and r.get('native') and r['accepted'] and token in (r['challenger'],r['invite']):
     result+='\nNATIVE|'+r['native']+'|'+(r['invite'] if token==r['challenger'] else r['challenger'])
-   if self.path.startswith('/v7/') and r.get('native') and r['accepted'] and token in (r['challenger'],r['invite']):
+   if self.path.startswith('/v7/') and not r.get('gate_abort') and r.get('native') and r['accepted'] and token in (r['challenger'],r['invite']):
     result+='\nNATIVE|'+r['native']+'|'+(r['invite'] if token==r['challenger'] else r['challenger'])+'|'+('go' if r.get('go') is not None else 'prepare')
    if r.get('native') and r.get('go') is not None and token in (r['challenger'],r['invite']):
     state='abort' if r.get('gate_abort') else 'release' if r.get('release') is not None else 'wait'
