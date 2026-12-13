@@ -40,7 +40,7 @@ class Handler(BaseHTTPRequestHandler):
    for key in list(rooms):
     peers=rooms[key]['peers']
     for p in list(peers):
-     if now-peers[p][0]>30:del peers[p]
+     if now-peers[p][0]>(210 if rooms[key].get("native") and rooms[key].get("go") is not None and rooms[key].get("release") is None else 30):del peers[p]
     if not peers:del rooms[key]
    if room not in rooms and len(rooms)>=100:return self.reply(503)
    r=rooms.setdefault(room,dict(peers={},host=token,finish=None,start=None,winners=[],invite=None,accepted=False,challenger=token,parked={})); peers=r['peers']
